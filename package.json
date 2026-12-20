@@ -1,0 +1,26 @@
+{
+  "name": "koma-reader",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Local-first manga and comic reader built with React, Vite, and IndexedDB.",
+  "type": "module",
+  "scripts": {
+    "index-catalog": "node scripts/index-mangas.mjs",
+    "dev": "node scripts/index-mangas.mjs && vite",
+    "build": "node scripts/index-mangas.mjs && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1",
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "vite": "^6.0.7"
+  }
+}
