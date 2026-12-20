@@ -4,14 +4,27 @@ import LibraryView from './components/LibraryView';
 import MangaDetailView from './components/MangaDetailView';
 import ReaderView from './components/ReaderView';
 import {
+  cleanupDeletedSeriesData,
+  clearMangaSettings,
+  getEffectiveSettings,
+  loadAllMangaSettings,
   loadAllProgress,
+  loadBookmarks,
   loadFavorites,
+  loadMangaStatuses,
+  loadOfflineIndex,
   loadSettings,
-  removeFavoriteManga,
-  removeMangaProgress,
+  loadStats,
+  markChaptersReadUpTo,
+  recordPageView,
+  removeBookmark,
+  saveMangaSettings,
   saveSettings,
+  setAllChaptersRead,
+  setMangaStatus,
   toggleChapterReadStatus,
   toggleFavoriteManga,
+  togglePageBookmark,
 } from './utils/storage';
 import {
   appendChaptersToLocalSeries,
@@ -24,6 +37,44 @@ import {
 import { createSampleManga } from './utils/sampleVolume';
 
 const SAMPLE_DISMISSED_KEY = 'koma_sample_dismissed_v1';
+
+function buildHash(view, mangaId, chapterId) {
+  if (view === 'detail' && mangaId) {
+    return `#/manga/${encodeURIComponent(mangaId)}`;
+  }
+  if (view === 'reader' && mangaId) {
+    if (chapterId) {
+      return `#/manga/${encodeURIComponent(mangaId)}/${encodeURIComponent(chapterId)}`;
+    }
+    return `#/manga/${encodeURIComponent(mangaId)}`;
+  }
+  return '#/';
+}
+
+function parseHash(hashStr) {
+  const cleaned = String(hashStr || '').replace(/^#\/?/, '');
+  if (!cleaned) return { view: 'library' };
+  const parts = cleaned.split('/').filter(Boolean);
+  if (parts[0] === 'manga' && parts[1]) {
+    let mangaId = parts[1];
+    try {
+      mangaId = decodeURIComponent(parts[1]);
+    } catch {
+      // Keep raw
+    }
+    if (parts[2]) {
+      let chapterId = parts[2];
+      try {
+        chapterId = decodeURIComponent(parts[2]);
+      } catch {
+        // Keep raw
+      }
+      return { view: 'reader', mangaId, chapterId };
+    }
+    return { view: 'detail', mangaId };
+  }
+  return { view: 'library' };
+}
 
 export default function App() {
   const [hostedMangas, setHostedMangas] = useState([]);
@@ -39,7 +90,12 @@ export default function App() {
 
   const [progressMap, setProgressMap] = useState(() => loadAllProgress());
   const [favorites, setFavorites] = useState(() => loadFavorites());
+  const [statuses, setStatuses] = useState(() => loadMangaStatuses());
   const [settings, setSettings] = useState(() => loadSettings());
+  const [mangaSettingsMap, setMangaSettingsMap] = useState(() => loadAllMangaSettings());
+  const [bookmarks, setBookmarks] = useState(() => loadBookmarks());
+  const [stats, setStats] = useState(() => loadStats());
+  const [offlineIndex, setOfflineIndex] = useState(() => loadOfflineIndex());
   const [storageUsage, setStorageUsage] = useState(null);
 
   // Navigation state: 'library' | 'detail' | 'reader'
@@ -53,7 +109,13 @@ export default function App() {
   const [importError, setImportError] = useState(null);
 
   const localBlobCoversRef = useRef([]);
+  const pendingPageRef = useRef(null);
+  const progressMapRef = useRef(progressMap);
   const sampleManga = useMemo(() => createSampleManga(), []);
+
+  useEffect(() => {
+    progressMapRef.current = progressMap;
+  }, [progressMap]);
 
   const refreshStorageUsage = useCallback(async () => {
     const estimate = await getLocalStorageUsage();
@@ -128,16 +190,92 @@ export default function App() {
     [allMangas, activeMangaId]
   );
 
+  // Sync React state with URL hash
+  const syncFromHash = useCallback((catalog) => {
+    const route = parseHash(window.location.hash);
+
+    if (route.view === 'library') {
+      setView('library');
+      return;
+    }
+
+    const found = catalog.find((m) => m.id === route.mangaId);
+    if (!found) {
+      window.history.replaceState(null, '', '#/');
+      setActiveMangaId(null);
+      setView('library');
+      return;
+    }
+
+    if (route.view === 'detail') {
+      setActiveMangaId(found.id);
+      setView('detail');
+      return;
+    }
+
+    if (route.view === 'reader') {
+      const chIdx = found.chapters.findIndex((c) => c.id === route.chapterId);
+      if (chIdx < 0) {
+        setActiveMangaId(found.id);
+        setView('detail');
+        window.history.replaceState(null, '', buildHash('detail', found.id));
+        return;
+      }
+
+      let targetPage = 0;
+      if (
+        pendingPageRef.current &&
+        pendingPageRef.current.mangaId === found.id &&
+        pendingPageRef.current.chapterId === route.chapterId
+      ) {
+        targetPage = pendingPageRef.current.page;
+        pendingPageRef.current = null;
+      } else {
+        const saved = progressMapRef.current?.[found.id];
+        if (saved?.chapterId === route.chapterId) {
+          targetPage = saved.pageIndex || 0;
+        }
+      }
+
+      setActiveMangaId(found.id);
+      setActiveChapterIndex(chIdx);
+      setInitialPage(targetPage);
+      setView('reader');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (loadingLibrary) return;
+    syncFromHash(allMangas);
+
+    const onHashChange = () => syncFromHash(allMangas);
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [loadingLibrary, allMangas, syncFromHash]);
+
   const refreshProgress = useCallback(() => {
     setProgressMap(loadAllProgress());
+    setStats(loadStats());
   }, []);
 
   const handleToggleFavorite = useCallback((mangaId) => {
     setFavorites(toggleFavoriteManga(mangaId));
   }, []);
 
+  const handleSetStatus = useCallback((mangaId, statusOrNull) => {
+    setStatuses(setMangaStatus(mangaId, statusOrNull));
+  }, []);
+
   const handleToggleChapterRead = useCallback((mangaId, chapterId) => {
     setProgressMap(toggleChapterReadStatus(mangaId, chapterId));
+  }, []);
+
+  const handleMarkChaptersUpTo = useCallback((mangaId, chapterIdsUpTo) => {
+    setProgressMap(markChaptersReadUpTo(mangaId, chapterIdsUpTo));
+  }, []);
+
+  const handleSetAllChaptersRead = useCallback((mangaId, allChapterIds, readBool) => {
+    setProgressMap(setAllChaptersRead(mangaId, allChapterIds, readBool));
   }, []);
 
   const handleUpdateSettings = useCallback((partial) => {
@@ -148,18 +286,74 @@ export default function App() {
     });
   }, []);
 
+  const handleUpdateMangaSettings = useCallback((mangaId, partial) => {
+    setMangaSettingsMap(saveMangaSettings(mangaId, partial));
+  }, []);
+
+  const handleClearMangaSettings = useCallback((mangaId) => {
+    setMangaSettingsMap(clearMangaSettings(mangaId));
+  }, []);
+
+  const handleToggleBookmark = useCallback((payload) => {
+    const result = togglePageBookmark(payload);
+    setBookmarks(result.bookmarks);
+    return result.added;
+  }, []);
+
+  const handleRemoveBookmark = useCallback((bookmarkId) => {
+    setBookmarks(removeBookmark(bookmarkId));
+  }, []);
+
+  const handleRecordPageView = useCallback(() => {
+    setStats(recordPageView());
+  }, []);
+
+  const handleImportBackup = useCallback((result) => {
+    if (!result) return;
+    setProgressMap(result.progressMap);
+    setSettings(result.settings);
+    setMangaSettingsMap(result.mangaSettingsMap);
+    setFavorites(result.favorites);
+    setStatuses(result.statuses);
+    setBookmarks(result.bookmarks);
+    setStats(result.stats);
+  }, []);
+
+  const handleOfflineChange = useCallback((nextIndex) => {
+    setOfflineIndex(nextIndex ?? loadOfflineIndex());
+  }, []);
+
   const handleSelectManga = (manga) => {
     setActiveMangaId(manga.id);
     setView('detail');
     window.scrollTo({ top: 0, behavior: 'auto' });
+    const nextHash = buildHash('detail', manga.id);
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
   };
 
   const handleReadChapter = (manga, chapterIdx, startPage = 0) => {
+    const ch = manga.chapters[chapterIdx];
+    if (!ch) return;
+    pendingPageRef.current = { mangaId: manga.id, chapterId: ch.id, page: startPage };
     setActiveMangaId(manga.id);
     setActiveChapterIndex(chapterIdx);
     setInitialPage(startPage);
     setView('reader');
     window.scrollTo({ top: 0, behavior: 'auto' });
+    const nextHash = buildHash('reader', manga.id, ch.id);
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
+  };
+
+  const handleChangeChapter = (newIdx, startPage = 0) => {
+    const ch = activeManga?.chapters?.[newIdx];
+    if (!activeManga || !ch) return;
+    setActiveChapterIndex(newIdx);
+    setInitialPage(startPage);
+    window.history.replaceState(null, '', buildHash('reader', activeManga.id, ch.id));
   };
 
   const handleImportFiles = async (files) => {
@@ -172,11 +366,15 @@ export default function App() {
       if (created) {
         setActiveMangaId(created.id);
         if (created.chapters.length === 1) {
+          const ch = created.chapters[0];
+          pendingPageRef.current = { mangaId: created.id, chapterId: ch.id, page: 0 };
           setActiveChapterIndex(0);
           setInitialPage(0);
           setView('reader');
+          window.location.hash = buildHash('reader', created.id, ch.id);
         } else {
           setView('detail');
+          window.location.hash = buildHash('detail', created.id);
         }
       }
     } catch (err) {
@@ -214,15 +412,21 @@ export default function App() {
       setSampleDismissed(true);
       setView('library');
       setActiveMangaId(null);
+      window.history.replaceState(null, '', '#/');
       return;
     }
 
     await deleteLocalSeries(seriesId);
-    setProgressMap(removeMangaProgress(seriesId));
-    setFavorites(removeFavoriteManga(seriesId));
+    const cleaned = cleanupDeletedSeriesData(seriesId);
+    setProgressMap(cleaned.progressMap);
+    setFavorites(cleaned.favorites);
+    setStatuses(cleaned.statuses);
+    setMangaSettingsMap(cleaned.mangaSettingsMap);
+    setBookmarks(cleaned.bookmarks);
     await reloadLocalSeries();
     setView('library');
     setActiveMangaId(null);
+    window.history.replaceState(null, '', '#/');
   };
 
   const handleRestoreSample = () => {
@@ -234,10 +438,39 @@ export default function App() {
     setSampleDismissed(false);
   };
 
+  const handleBackToLibrary = () => {
+    setImportError(null);
+    setView('library');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    if (window.location.hash !== '#/' && window.location.hash !== '') {
+      window.location.hash = '#/';
+    }
+  };
+
   const handleExitReader = () => {
-    setView('detail');
+    if (activeManga) {
+      setView('detail');
+      const detailHash = buildHash('detail', activeManga.id);
+      if (window.location.hash !== detailHash) {
+        window.history.replaceState(null, '', detailHash);
+      }
+    } else {
+      setView('library');
+      window.history.replaceState(null, '', '#/');
+    }
     refreshProgress();
   };
+
+  const effectiveSettings = useMemo(
+    () => getEffectiveSettings(settings, mangaSettingsMap, activeManga?.id),
+    [settings, mangaSettingsMap, activeManga?.id]
+  );
+
+  const hasMangaOverride = Boolean(
+    activeManga?.id &&
+      mangaSettingsMap?.[activeManga.id] &&
+      Object.keys(mangaSettingsMap[activeManga.id]).length > 0
+  );
 
   if (loadingLibrary) {
     return (
@@ -254,12 +487,15 @@ export default function App() {
         manga={activeManga}
         chapterIndex={activeChapterIndex}
         initialPage={initialPage}
-        settings={settings}
+        settings={effectiveSettings}
+        hasMangaOverride={hasMangaOverride}
         onUpdateSettings={handleUpdateSettings}
-        onChangeChapter={(newIdx, startPage = 0) => {
-          setActiveChapterIndex(newIdx);
-          setInitialPage(startPage);
-        }}
+        onUpdateMangaSettings={(partial) => handleUpdateMangaSettings(activeManga.id, partial)}
+        onClearMangaSettings={() => handleClearMangaSettings(activeManga.id)}
+        bookmarks={bookmarks}
+        onToggleBookmark={handleToggleBookmark}
+        onRecordPageView={handleRecordPageView}
+        onChangeChapter={handleChangeChapter}
         onExit={handleExitReader}
         onProgressSaved={refreshProgress}
       />
@@ -271,19 +507,24 @@ export default function App() {
       <MangaDetailView
         manga={activeManga}
         progress={progressMap[activeManga.id]}
+        status={statuses[activeManga.id] || ''}
         isFavorite={favorites.includes(activeManga.id)}
+        bookmarks={bookmarks}
+        offlineChapters={offlineIndex[activeManga.id] || {}}
         importing={importing}
         importError={importError}
         onClearImportError={() => setImportError(null)}
+        onSetStatus={(nextStatus) => handleSetStatus(activeManga.id, nextStatus)}
         onToggleFavorite={handleToggleFavorite}
         onToggleChapterRead={handleToggleChapterRead}
+        onMarkChaptersUpTo={handleMarkChaptersUpTo}
+        onSetAllChaptersRead={handleSetAllChaptersRead}
+        onRemoveBookmark={handleRemoveBookmark}
+        onOfflineChange={handleOfflineChange}
         onAppendChapters={(files) => handleAppendChapters(activeManga.id, files)}
         onUpdateMeta={(updates) => handleUpdateSeriesMeta(activeManga.id, updates)}
         onDeleteSeries={() => handleDeleteSeries(activeManga.id)}
-        onBack={() => {
-          setImportError(null);
-          setView('library');
-        }}
+        onBack={handleBackToLibrary}
         onReadChapter={(chapterIdx, startPage) =>
           handleReadChapter(activeManga, chapterIdx, startPage)
         }
@@ -299,11 +540,16 @@ export default function App() {
       onRestoreSample={handleRestoreSample}
       progressMap={progressMap}
       favorites={favorites}
+      statuses={statuses}
+      stats={stats}
+      offlineIndex={offlineIndex}
       storageUsage={storageUsage}
       onToggleFavorite={handleToggleFavorite}
       onSelectManga={handleSelectManga}
       onContinueReading={handleReadChapter}
       onImportFiles={handleImportFiles}
+      onImportBackup={handleImportBackup}
+      onOfflineChange={handleOfflineChange}
       importing={importing}
       importError={importError}
       onClearImportError={() => setImportError(null)}

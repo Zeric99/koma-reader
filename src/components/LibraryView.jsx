@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Search,
@@ -10,10 +10,14 @@ import {
   HardDrive,
   FileArchive,
   RotateCcw,
+  BarChart3,
+  DatabaseBackup,
 } from 'lucide-react';
 import { getLastReadManga } from '../utils/storage';
 import { collectDroppedFiles } from '../utils/archiveLoader';
 import { formatBytes } from '../utils/localLibrary';
+import BackupModal from './BackupModal';
+import StatsModal from './StatsModal';
 
 function KomaMark({ className = 'w-8 h-8' }) {
   return (
@@ -26,6 +30,23 @@ function KomaMark({ className = 'w-8 h-8' }) {
   );
 }
 
+const STATUS_BADGE_MAP = {
+  reading: { label: 'Leyendo', cls: 'bg-vermilion-500/90 text-paper-100' },
+  plan: { label: 'Pendiente', cls: 'bg-sky-600/90 text-paper-100' },
+  completed: { label: 'Completado', cls: 'bg-emerald-600/90 text-paper-100' },
+  paused: { label: 'En pausa', cls: 'bg-amber-600/90 text-paper-100' },
+};
+
+const FILTER_TABS = [
+  { id: 'all', label: 'Todos' },
+  { id: 'favorites', label: 'Favoritos', icon: Heart },
+  { id: 'reading', label: 'Leyendo' },
+  { id: 'plan', label: 'Pendiente' },
+  { id: 'completed', label: 'Completado' },
+  { id: 'paused', label: 'En pausa' },
+  { id: 'unstarted', label: 'Sin empezar' },
+];
+
 export default function LibraryView({
   mangas,
   localCount,
@@ -33,23 +54,30 @@ export default function LibraryView({
   onRestoreSample,
   progressMap,
   favorites,
+  statuses,
+  stats,
+  offlineIndex,
   storageUsage,
   onToggleFavorite,
   onSelectManga,
   onContinueReading,
   onImportFiles,
+  onImportBackup,
+  onOfflineChange,
   importing,
   importError,
   onClearImportError,
 }) {
   const [query, setQuery] = useState('');
-  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [activeFilter, setActiveFilter] = useState('all');
   const [dragActive, setDragActive] = useState(false);
+  const [showBackup, setShowBackup] = useState(false);
+  const [showStats, setShowStats] = useState(false);
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
   const dragDepthRef = useRef(0);
 
-  const favSet = new Set(favorites || []);
+  const favSet = useMemo(() => new Set(favorites || []), [favorites]);
 
   const lastRead = getLastReadManga(
     progressMap,
@@ -62,9 +90,28 @@ export default function LibraryView({
     ? lastReadManga.chapters.findIndex((c) => c.id === lastRead.chapterId)
     : -1;
 
+  const getDerivedStatus = (manga) => {
+    const manual = statuses?.[manga.id];
+    if (manual) return manual;
+    const prog = progressMap?.[manga.id];
+    const readCount = prog?.readChapters?.length || 0;
+    if (manga.chapterCount > 0 && readCount >= manga.chapterCount) return 'completed';
+    if (readCount > 0 || prog?.chapterId) return 'reading';
+    return 'unstarted';
+  };
+
   const filteredMangas = mangas
     .filter((manga) => {
-      if (onlyFavorites && !favSet.has(manga.id)) return false;
+      const derived = getDerivedStatus(manga);
+      if (activeFilter === 'favorites' && !favSet.has(manga.id)) return false;
+      if (
+        activeFilter !== 'all' &&
+        activeFilter !== 'favorites' &&
+        derived !== activeFilter
+      ) {
+        return false;
+      }
+
       const q = query.trim().toLowerCase();
       if (!q) return true;
       return (
@@ -77,7 +124,6 @@ export default function LibraryView({
       const aFav = favSet.has(a.id) ? 1 : 0;
       const bFav = favSet.has(b.id) ? 1 : 0;
       if (bFav !== aFav) return bFav - aFav;
-      // Keep user's local series above the sample volume
       if (a.source === 'sample' && b.source !== 'sample') return 1;
       if (b.source === 'sample' && a.source !== 'sample') return -1;
       return 0;
@@ -125,7 +171,6 @@ export default function LibraryView({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {/* Hidden inputs for files & folders */}
       <input
         ref={fileInputRef}
         type="file"
@@ -154,7 +199,6 @@ export default function LibraryView({
         }}
       />
 
-      {/* Drag & Drop Overlay */}
       {dragActive && (
         <div className="fixed inset-0 z-50 bg-ink-950/90 backdrop-blur-sm flex items-center justify-center p-6 pointer-events-none">
           <div className="border-2 border-dashed border-vermilion-500 rounded-xl p-10 text-center max-w-md bg-ink-900">
@@ -172,20 +216,40 @@ export default function LibraryView({
 
       {/* Header */}
       <header className="sticky top-0 z-30 bg-ink-950/95 backdrop-blur-md border-b border-white/[0.08] safe-pt">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+        <div className="max-w-6xl mx-auto px-3.5 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <KomaMark className="w-8 h-8 shrink-0" />
-            <div className="leading-none">
-              <h1 className="text-[17px] font-bold tracking-[-0.02em] text-paper-100">
+            <div className="leading-none min-w-0">
+              <h1 className="text-[17px] font-bold tracking-[-0.02em] text-paper-100 truncate">
                 Koma
               </h1>
-              <p className="text-[11px] text-paper-400 mt-0.5">
+              <p className="text-[11px] text-paper-400 mt-0.5 truncate">
                 Lector local de manga
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              onClick={() => setShowStats(true)}
+              className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 rounded-lg bg-ink-900 hover:bg-ink-800 border border-white/[0.09] text-xs font-medium text-paper-300 hover:text-paper-100 transition active:scale-[0.98]"
+              title="Estadísticas de lectura"
+              aria-label="Estadísticas"
+            >
+              <BarChart3 className="w-4 h-4 text-vermilion-400" />
+              <span className="hidden md:inline">Estadísticas</span>
+            </button>
+
+            <button
+              onClick={() => setShowBackup(true)}
+              className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 rounded-lg bg-ink-900 hover:bg-ink-800 border border-white/[0.09] text-xs font-medium text-paper-300 hover:text-paper-100 transition active:scale-[0.98]"
+              title="Copia de seguridad y sincronización"
+              aria-label="Backup"
+            >
+              <DatabaseBackup className="w-4 h-4 text-vermilion-400" />
+              <span className="hidden md:inline">Backup</span>
+            </button>
+
             <button
               onClick={() => folderInputRef.current?.click()}
               disabled={importing}
@@ -197,17 +261,21 @@ export default function LibraryView({
             <button
               onClick={() => fileInputRef.current?.click()}
               disabled={importing}
-              className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[38px] rounded-lg bg-vermilion-500 hover:bg-vermilion-600 text-xs sm:text-sm font-semibold text-paper-100 transition active:scale-[0.98] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-2 min-h-[38px] rounded-lg bg-vermilion-500 hover:bg-vermilion-600 text-xs sm:text-sm font-semibold text-paper-100 transition active:scale-[0.98] disabled:opacity-50"
             >
               <Upload className="w-4 h-4" />
-              <span>{importing ? 'Importando…' : 'Importar .CBZ'}</span>
+              <span className="hidden sm:inline">
+                {importing ? 'Importando…' : 'Importar .CBZ'}
+              </span>
+              <span className="sm:hidden">
+                {importing ? '…' : '.CBZ'}
+              </span>
             </button>
           </div>
         </div>
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-16 space-y-8">
-        {/* Error banner */}
         {importError && (
           <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-vermilion-500/10 border border-vermilion-500/35 text-paper-100 text-sm">
             <span>{importError}</span>
@@ -310,9 +378,9 @@ export default function LibraryView({
           </section>
         )}
 
-        {/* Library Toolbar */}
-        <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center justify-between sm:justify-start gap-4">
+        {/* Library Toolbar & Status Filter Chips */}
+        <section className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-baseline gap-2.5">
               <h2 className="text-xl font-bold tracking-[-0.02em] text-paper-100">
                 Biblioteca
@@ -322,40 +390,37 @@ export default function LibraryView({
               </span>
             </div>
 
-            <div className="inline-flex p-0.5 rounded-lg bg-ink-900 border border-white/[0.08]">
-              <button
-                onClick={() => setOnlyFavorites(false)}
-                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                  !onlyFavorites
-                    ? 'bg-ink-700 text-paper-100'
-                    : 'text-paper-400 hover:text-paper-100'
-                }`}
-              >
-                Todos
-              </button>
-              <button
-                onClick={() => setOnlyFavorites(true)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                  onlyFavorites
-                    ? 'bg-ink-700 text-paper-100'
-                    : 'text-paper-400 hover:text-paper-100'
-                }`}
-              >
-                <Heart className="w-3.5 h-3.5" />
-                Favoritos
-              </button>
+            <div className="relative w-full sm:w-72">
+              <Search className="w-4 h-4 text-paper-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Buscar título o autor…"
+                className="w-full pl-9 pr-3.5 py-2 rounded-lg bg-ink-900 border border-white/[0.08] focus:border-vermilion-500/70 focus:outline-none text-sm text-paper-100 placeholder-paper-500 transition"
+              />
             </div>
           </div>
 
-          <div className="relative w-full sm:w-72">
-            <Search className="w-4 h-4 text-paper-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Buscar título o autor…"
-              className="w-full pl-9 pr-3.5 py-2 rounded-lg bg-ink-900 border border-white/[0.08] focus:border-vermilion-500/70 focus:outline-none text-sm text-paper-100 placeholder-paper-500 transition"
-            />
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            {FILTER_TABS.map((tab) => {
+              const Icon = tab.icon;
+              const isActive = activeFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveFilter(tab.id)}
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition whitespace-nowrap active:scale-[0.98] ${
+                    isActive
+                      ? 'bg-vermilion-500 border-vermilion-400 text-paper-100'
+                      : 'bg-ink-900 border-white/[0.08] text-paper-400 hover:text-paper-100 hover:border-white/[0.18]'
+                  }`}
+                >
+                  {Icon && <Icon className={`w-3.5 h-3.5 ${isActive ? 'fill-current' : ''}`} />}
+                  {tab.label}
+                </button>
+              );
+            })}
           </div>
         </section>
 
@@ -364,20 +429,24 @@ export default function LibraryView({
           <div className="rounded-xl bg-ink-900 border border-white/[0.08] p-10 text-center">
             <BookOpen className="w-9 h-9 text-paper-500 mx-auto mb-3" />
             <h3 className="text-base font-semibold text-paper-100">
-              {onlyFavorites
+              {activeFilter === 'favorites'
                 ? 'Sin favoritos todavía'
                 : query
                 ? 'Sin resultados'
+                : activeFilter !== 'all'
+                ? 'Sin mangas en este estado'
                 : 'Tu biblioteca está vacía'}
             </h3>
             <p className="text-sm text-paper-400 mt-1 max-w-md mx-auto">
-              {onlyFavorites
+              {activeFilter === 'favorites'
                 ? 'Pulsa el icono de corazón en cualquier serie para fijarla aquí.'
                 : query
                 ? 'Prueba con otro término de búsqueda.'
+                : activeFilter !== 'all'
+                ? 'Cambia el filtro o actualiza el estado desde la ficha de una serie.'
                 : 'Importa archivos .cbz, .zip o carpetas de imágenes desde tu dispositivo.'}
             </p>
-            {sampleDismissed && !onlyFavorites && !query && (
+            {sampleDismissed && activeFilter === 'all' && !query && (
               <button
                 onClick={onRestoreSample}
                 className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-ink-800 hover:bg-ink-700 border border-white/[0.08] text-xs font-medium text-paper-300 transition"
@@ -393,6 +462,11 @@ export default function LibraryView({
               const prog = progressMap[manga.id];
               const readCount = prog?.readChapters?.length || 0;
               const isFav = favSet.has(manga.id);
+              const manualStatus = statuses?.[manga.id];
+              const isAutoCompleted =
+                !manualStatus && manga.chapterCount > 0 && readCount >= manga.chapterCount;
+              const badgeKey = manualStatus || (isAutoCompleted ? 'completed' : null);
+              const statusBadge = badgeKey ? STATUS_BADGE_MAP[badgeKey] : null;
               const pct =
                 manga.chapterCount > 0
                   ? Math.round((readCount / manga.chapterCount) * 100)
@@ -426,7 +500,6 @@ export default function LibraryView({
                       </div>
                     )}
 
-                    {/* Favorite button */}
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -443,19 +516,27 @@ export default function LibraryView({
                       <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
                     </button>
 
-                    {/* Chapter count badge */}
                     <div className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-ink-950/85 border border-white/10 font-mono tabular-nums text-[11px] font-medium text-paper-100">
                       {manga.chapterCount} cap.
                     </div>
 
-                    {/* Sample tag */}
-                    {manga.source === 'sample' && (
-                      <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-ink-950/85 border border-white/15 text-[10px] font-medium text-paper-300">
-                        Muestra
+                    {(manga.source === 'sample' || statusBadge) && (
+                      <div className="absolute bottom-2 left-2 right-2 flex flex-wrap items-center gap-1">
+                        {manga.source === 'sample' && (
+                          <div className="px-2 py-0.5 rounded-md bg-ink-950/85 border border-white/15 text-[10px] font-medium text-paper-300">
+                            Muestra
+                          </div>
+                        )}
+                        {statusBadge && (
+                          <div
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold backdrop-blur-sm ${statusBadge.cls}`}
+                          >
+                            {statusBadge.label}
+                          </div>
+                        )}
                       </div>
                     )}
 
-                    {/* Bottom progress hairline */}
                     {pct > 0 && (
                       <div className="absolute inset-x-0 bottom-0 h-1 bg-ink-950/70">
                         <div
@@ -486,7 +567,6 @@ export default function LibraryView({
         )}
       </main>
 
-      {/* Subtle footer with local storage info */}
       <footer className="border-t border-white/[0.06] py-5 px-4 sm:px-6">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-paper-500">
           <div className="flex items-center gap-2">
@@ -516,6 +596,26 @@ export default function LibraryView({
           </div>
         </div>
       </footer>
+
+      {showBackup && (
+        <BackupModal
+          onClose={() => setShowBackup(false)}
+          onImported={onImportBackup}
+        />
+      )}
+
+      {showStats && (
+        <StatsModal
+          mangas={mangas}
+          progressMap={progressMap}
+          statuses={statuses}
+          stats={stats}
+          storageUsage={storageUsage}
+          offlineIndex={offlineIndex}
+          onOfflineCleared={onOfflineChange}
+          onClose={() => setShowStats(false)}
+        />
+      )}
     </div>
   );
 }
