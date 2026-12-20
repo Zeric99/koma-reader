@@ -2,7 +2,7 @@
 
 Lector web de manga y cómic **local-first**, ligero y sin servidor. Importa archivos `.cbz`, `.zip` o carpetas completas de imágenes directamente en tu navegador: todo se guarda de forma local mediante **IndexedDB** para que tu biblioteca, portadas, favoritos y progreso de lectura persistan entre sesiones sin subir archivos a ningún servidor.
 
-**Demo en vivo:** `https://zeric99.github.io/koma-reader/`
+**Demo en vivo:** `https://komareader.halfo.dev`
 
 ## Características
 
